@@ -8,6 +8,9 @@ from threading import Thread
 import requests
 import time
 
+import random
+from datetime import timedelta
+
 # 1. Render 무료 서버 유지용 + 자체 생존 신호(Self-Ping) 코드
 app = Flask('')
 
@@ -198,3 +201,338 @@ if token:
     bot.run(token)
 else:
     print("에러: DISCORD_TOKEN 환경 변수를 찾을 수 없습니다.")
+
+# ==========================================
+# 기능 4: 타임아웃 투표 시스템
+# ==========================================
+
+TIMEOUT_CHOICES = [
+    ("타임아웃 안 걸기", None),
+    ("1분", 60),
+    ("3분", 180),
+    ("5분", 300),
+    ("10분", 600),
+    ("30분", 1800),
+    ("1시간", 3600),
+    ("24시간", 86400)
+]
+
+
+class TimeoutVoteButton(discord.ui.Button):
+    def __init__(self, view, label, seconds, row):
+        super().__init__(
+            label=label,
+            style=discord.ButtonStyle.primary,
+            row=row
+        )
+        self.vote_view = view
+        self.seconds = seconds
+
+    async def callback(self, interaction: discord.Interaction):
+        view = self.vote_view
+
+        if view.closed:
+            await interaction.response.send_message(
+                "❌ 이미 투표가 종료되었습니다.",
+                ephemeral=True
+            )
+            return
+
+        if interaction.user.id in view.votes:
+            await interaction.response.send_message(
+                "❌ 이미 투표하셨습니다. 한 사람당 한 표만 가능합니다.",
+                ephemeral=True
+            )
+            return
+
+        view.votes[interaction.user.id] = self.seconds
+
+        await interaction.response.edit_message(
+            embed=view.create_embed(),
+            view=view
+        )
+
+
+class TimeoutVoteView(discord.ui.View):
+    def __init__(self, target, creator):
+        super().__init__(timeout=None)
+
+        self.target = target
+        self.creator = creator
+        self.votes = {}
+        self.closed = False
+        self.message = None
+
+        for index, (label, seconds) in enumerate(TIMEOUT_CHOICES):
+            self.add_item(
+                TimeoutVoteButton(
+                    self,
+                    label,
+                    seconds,
+                    index // 5
+                )
+            )
+
+    def create_embed(self):
+        embed = discord.Embed(
+            title="⏳ 타임아웃 투표",
+            description=(
+                f"**대상:** {self.target.mention}\n"
+                "원하는 시간을 선택하세요!\n\n"
+                "⏰ 투표는 1분 30초 후 자동 종료됩니다."
+            ),
+            color=discord.Color.blue()
+        )
+
+        for label, seconds in TIMEOUT_CHOICES:
+            count = sum(
+                1 for vote in self.votes.values()
+                if vote == seconds
+            )
+
+            embed.add_field(
+                name=label,
+                value=f"**{count}표**",
+                inline=True
+            )
+
+        embed.set_footer(
+            text=f"총 투표수: {len(self.votes)}명 | 1인 1표"
+        )
+
+        return embed
+
+    async def start_timer(self):
+        await asyncio.sleep(90)
+        await self.finish_vote()
+
+    async def finish_vote(self):
+        if self.closed:
+            return
+
+        self.closed = True
+
+        for item in self.children:
+            item.disabled = True
+
+        result_text = ""
+
+        if not self.votes:
+            result_text = "투표 참여자가 없어 타임아웃을 적용하지 않았습니다."
+
+        else:
+            counts = {}
+
+            for seconds in self.votes.values():
+                counts[seconds] = counts.get(seconds, 0) + 1
+
+            max_votes = max(counts.values())
+
+            winners = [
+                seconds
+                for seconds, count in counts.items()
+                if count == max_votes
+            ]
+
+            # 동률이면 무작위 선택
+            selected = random.choice(winners)
+
+            if selected is None:
+                result_text = (
+                    "🟢 **최종 결과: 타임아웃 안 걸기**\n"
+                    "타임아웃을 적용하지 않았습니다."
+                )
+
+            else:
+                try:
+                    if not self.target.guild.me.guild_permissions.moderate_members:
+                        raise discord.Forbidden(
+                            response=None,
+                            message="봇에 타임아웃 권한이 없습니다."
+                        )
+
+                    await self.target.timeout(
+                        timedelta(seconds=selected),
+                        reason="타임아웃 투표 결과"
+                    )
+
+                    duration = next(
+                        label for label, seconds in TIMEOUT_CHOICES
+                        if seconds == selected
+                    )
+
+                    result_text = (
+                        f"🔴 **최종 결과: {duration}**\n"
+                        f"{self.target.mention} 님에게 "
+                        f"타임아웃을 적용했습니다."
+                    )
+
+                except discord.Forbidden:
+                    result_text = (
+                        "❌ 타임아웃 적용 실패!\n"
+                        "봇 권한 또는 역할 순서를 확인하세요."
+                    )
+
+                except discord.HTTPException as e:
+                    result_text = f"❌ Discord 오류로 적용 실패: {e}"
+
+        embed = self.create_embed()
+        embed.title = "🏁 타임아웃 투표 종료"
+        embed.description = (
+            f"**대상:** {self.target.mention}\n\n"
+            f"{result_text}"
+        )
+        embed.color = discord.Color.green()
+
+        if len(self.votes) > 0:
+            embed.add_field(
+                name="투표 결과",
+                value=f"총 {len(self.votes)}표",
+                inline=False
+            )
+
+        if self.message:
+            try:
+                await self.message.edit(
+                    embed=embed,
+                    view=self
+                )
+            except discord.HTTPException:
+                pass
+
+
+class TimeoutModal(discord.ui.Modal):
+    def __init__(self):
+        super().__init__(title="타임아웃 대상 입력")
+
+        self.nickname = discord.ui.TextInput(
+            label="타임아웃할 유저의 서버 닉네임",
+            placeholder="정확한 닉네임을 입력하세요.",
+            required=True,
+            max_length=100
+        )
+
+        self.add_item(self.nickname)
+
+    async def on_submit(self, interaction: discord.Interaction):
+
+        guild = interaction.guild
+
+        if guild is None:
+            await interaction.response.send_message(
+                "서버에서만 사용할 수 있습니다.",
+                ephemeral=True
+            )
+            return
+
+        if not interaction.user.guild_permissions.moderate_members:
+            await interaction.response.send_message(
+                "❌ 타임아웃 관리 권한이 필요합니다.",
+                ephemeral=True
+            )
+            return
+
+        if not guild.me.guild_permissions.moderate_members:
+            await interaction.response.send_message(
+                "❌ 봇에 멤버 타임아웃 권한을 부여하세요.",
+                ephemeral=True
+            )
+            return
+
+        nickname = str(self.nickname.value).strip().casefold()
+
+        try:
+            members = [
+                member async for member in guild.fetch_members(limit=None)
+            ]
+
+            matches = [
+                member for member in members
+                if nickname in (
+                    member.display_name.casefold(),
+                    member.name.casefold()
+                )
+                and not member.bot
+            ]
+
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                "❌ 서버 멤버 목록을 불러오지 못했습니다.",
+                ephemeral=True
+            )
+            return
+
+        if len(matches) == 0:
+            await interaction.response.send_message(
+                "❌ 해당 닉네임의 유저를 찾을 수 없습니다.",
+                ephemeral=True
+            )
+            return
+
+        if len(matches) > 1:
+            await interaction.response.send_message(
+                "❌ 같은 닉네임의 유저가 여러 명입니다. "
+                "고유한 서버 닉네임을 사용하세요.",
+                ephemeral=True
+            )
+            return
+
+        target = matches[0]
+
+        if target.id == guild.owner_id:
+            await interaction.response.send_message(
+                "❌ 서버 소유자는 타임아웃할 수 없습니다.",
+                ephemeral=True
+            )
+            return
+
+        if target.top_role >= guild.me.top_role:
+            await interaction.response.send_message(
+                "❌ 봇보다 높거나 같은 역할의 유저는 타임아웃할 수 없습니다.",
+                ephemeral=True
+            )
+            return
+
+        if (
+            interaction.user.id != guild.owner_id
+            and target.top_role >= interaction.user.top_role
+        ):
+            await interaction.response.send_message(
+                "❌ 자신보다 높거나 같은 역할의 유저는 투표 대상으로 지정할 수 없습니다.",
+                ephemeral=True
+            )
+            return
+
+        view = TimeoutVoteView(target, interaction.user)
+
+        await interaction.response.send_message(
+            embed=view.create_embed(),
+            view=view
+        )
+
+        view.message = await interaction.original_response()
+
+        asyncio.create_task(view.start_timer())
+
+
+@bot.tree.command(
+    name="타임아웃",
+    description="닉네임을 입력하고 타임아웃 시간을 투표합니다."
+)
+async def timeout_command(interaction: discord.Interaction):
+
+    if interaction.guild is None:
+        await interaction.response.send_message(
+            "❌ 서버에서만 사용할 수 있습니다.",
+            ephemeral=True
+        )
+        return
+
+    if not interaction.user.guild_permissions.moderate_members:
+        await interaction.response.send_message(
+            "❌ 멤버 타임아웃 관리 권한이 필요합니다.",
+            ephemeral=True
+        )
+        return
+
+    await interaction.response.send_modal(TimeoutModal())
