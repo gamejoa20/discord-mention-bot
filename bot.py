@@ -1,455 +1,277 @@
+import asyncio
+import os
+import random
+from datetime import timedelta
+from typing import Dict, List, Optional, Set, Tuple
+
 import discord
 from discord import app_commands
 from discord.ext import commands
-import os
-import asyncio
-from flask import Flask
-from threading import Thread
-import requests
-import time
 
-import random
-from datetime import timedelta
+TOKEN = os.getenv("DISCORD_TOKEN", "")
+MENTION_INTERVAL_SEC = 0.45  # 초당 약 2.2회 속도 (과도한 429 방지용)
 
-# 1. Render 무료 서버 유지용 + 자체 생존 신호(Self-Ping) 코드
-app = Flask('')
-
-@app.route('/')
-def home():
-    return "Bot is running at optimized speed!"
-
-def run():
-    port = int(os.environ.get("PORT", 8080))
-    app.run(host='0.0.0.0', port=port)
-
-# 봇이 자기 자신의 Render 주소로 5분마다 접속해 잠드는 것을 물리적으로 차단
-def self_ping():
-    # Render가 켜지고 30초 뒤 첫 신호 발송
-    time.sleep(30)
-    while True:
-        try:
-            # 본인의 Render 웹사이트 주소 (예: https://onrender.com)
-            # 환경변수로 자동 주입되는 호스트 이름을 쓰거나, 안 되면 주소를 직접 적으셔도 됩니다.
-            render_url = f"http://localhost:{os.environ.get('PORT', 8080)}/"
-            requests.get(render_url)
-            print("🔄 [자체 생존 신호] 봇이 잠들지 않도록 깨웠습니다.")
-        except Exception as e:
-            print(f"자체 신호 발송 실패 (정상 구동 중에는 무시 가능): {e}")
-        
-        # 5분(300초)마다 반복
-        time.sleep(300)
-
-def keep_alive():
-    # 웹 서버 구동
-    t1 = Thread(target=run, daemon=True)
-    t1.start()
-    
-    # 자체 생존 스레드 구동
-    t2 = Thread(target=self_ping, daemon=True)
-    t2.start()
-
-# 2. 디스코드 봇 설정
-intents = discord.Intents.default()
-intents.message_content = True
-intents.members = True
-
-class MyBot(commands.Bot):
-    def __init__(self):
-        super().__init__(command_prefix="!", intents=intents)
-        self.is_mentioning = False 
-
-    async def setup_hook(self):
-        await self.tree.sync()
-        print("슬래시 명령어 동기화 완료!")
-
-bot = MyBot()
-
-@bot.event
-async def on_ready():
-    print(f"📢 [{bot.user}] 봇이 성공적으로 온라인 상태가 되었습니다!")
-
-def make_single_mention(users, count):
-    mention_line = " ".join([u.mention for u in users if u is not None])
-    return f"{mention_line} ({count}회째)"
-
-# [기능 1] 채널 최적화 고속 무한 맨션 (최대 5명)
-@bot.tree.command(name="맨션", description="선택한 유저들을 일반 글자 크기로 안정적인 최대 속도로 무한 호출합니다. (최대 5명)")
-@app_commands.describe(
-    유저1="첫 번째 유저를 선택하세요 (필수)",
-    유저2="두 번째 유저를 선택하세요 (선택)",
-    유저3="세 번째 유저를 선택하세요 (선택)",
-    유저4="네 번째 유저를 선택하세요 (선택)",
-    유저5="다섯 번째 유저를 선택하세요 (선택)"
-)
-async def mention(
-    interaction: discord.Interaction, 
-    유저1: discord.Member, 
-    유저2: discord.Member = None, 
-    유저3: discord.Member = None, 
-    유저4: discord.Member = None, 
-    유저5: discord.Member = None
-):
-    if bot.is_mentioning:
-        await interaction.response.send_message("❌ 이미 멘션 명령어가 작동 중입니다. `/중지` 후 다시 시도하세요.", ephemeral=True)
-        return
-
-    user_list = [u for u in [유저1, 유저2, 유저3, 유저4, 유저5] if u is not None]
-
-    try:
-        bot.is_mentioning = True
-        # [추가] 명령어 쓸 때 한 번만 누가 썼는지 표시
-        await interaction.response.send_message(
-            f"🚀 {interaction.user.display_name} 님이 무한 호출을 시작했습니다! (멈추려면 `/중지`)"
-        )
-        
-        count = 1
-        while bot.is_mentioning:
-            single_text = make_single_mention(user_list, count)
-            await interaction.channel.send(single_text)
-            count += 1
-            
-            if count % 8 == 0:
-                await asyncio.sleep(3.5)
-            else:
-                await asyncio.sleep(0.7)
-                
-            if not bot.is_mentioning:
-                break
-            
-    except Exception as e:
-        print(f"명령어 실행 오류: {e}")
-    finally:
-        bot.is_mentioning = False
-
-# [기능 2] 개인 메시지(DM) 고속 무한 멘션 (최대 5명)
-@bot.tree.command(name="갠디맨션", description="선택한 유저들의 DM으로 무한 메시지를 보냅니다. (최대 5명)")
-@app_commands.describe(
-    유저1="첫 번째 유저를 선택하세요 (필수)",
-    유저2="두 번째 유저를 선택하세요 (선택)",
-    유저3="세 번째 유저를 선택하세요 (선택)",
-    유저4="네 번째 유저를 선택하세요 (선택)",
-    유저5="다섯 번째 유저를 선택하세요 (선택)"
-)
-async def dm_mention(
-    interaction: discord.Interaction, 
-    유저1: discord.Member, 
-    유저2: discord.Member = None, 
-    유저3: discord.Member = None, 
-    유저4: discord.Member = None, 
-    유저5: discord.Member = None
-):
-    if bot.is_mentioning:
-        await interaction.response.send_message("❌ 이미 멘션 명령어가 작동 중입니다. `/중지` 후 다시 시도하세요.", ephemeral=True)
-        return
-
-    user_list = [u for u in [유저1, 유저2, 유저3, 유저4, 유저5] if u is not None]
-    await interaction.response.send_message("📬 DM 무한 전송을 시작합니다! (멈추려면 `/중지`)", ephemeral=True)
-
-    try:
-        bot.is_mentioning = True
-        count = 1
-
-        # [추가] 명령어 쓸 때 한 번만 누가 썼는지 DM으로 표시
-        for target_user in user_list:
-            try:
-                await target_user.send(f"👤 {interaction.user.display_name} 님이 호출을 시작했습니다.")
-            except discord.Forbidden:
-                pass
-        
-        while bot.is_mentioning:
-            for target_user in user_list:
-                if not bot.is_mentioning:
-                    break
-                try:
-                    await target_user.send(f"{target_user.mention} 호출되었습니다! ({count}회째)")
-                except discord.Forbidden:
-                    print(f"오류: {target_user.name} 님이 DM을 차단했습니다.")
-                await asyncio.sleep(0.3)
-            
-            count += 1
-            
-            if count % 5 == 0:
-                await asyncio.sleep(4.0)
-            else:
-                await asyncio.sleep(0.8)
-                
-            if not bot.is_mentioning:
-                break
-            
-    except Exception as e:
-        print(f"명령어 실행 오류: {e}")
-    finally:
-        bot.is_mentioning = False
-
-# [기능 3] 무한 멘션 중지 명령어
-@bot.tree.command(name="중지", description="현재 진행 중인 모든 멘션을 즉시 중단합니다.")
-async def stop_mention(interaction: discord.Interaction):
-    if not bot.is_mentioning:
-        await interaction.response.send_message("❌ 현재 실행 중인 멘션 명령어가 없습니다.", ephemeral=True)
-        return
-
-    bot.is_mentioning = False
-    # [추가] 누가 중지했는지 표시
-    await interaction.response.send_message(
-        f"🛑 {interaction.user.display_name} 님이 멘션 호출을 중지했습니다!"
-    )
-
-# 웹 서버 및 자체 생존 루프 가동 후 봇 실행
-keep_alive()
-token = os.environ.get("DISCORD_TOKEN")
-if token:
-    bot.run(token)
-else:
-    print("에러: DISCORD_TOKEN 환경 변수를 찾을 수 없습니다.")
-# ==========================================
-# 기능 4: 타임아웃 투표 시스템
-# ==========================================
-
-TIMEOUT_CHOICES = [
-    ("타임아웃 안 걸기", None),
-    ("1분", 60),
-    ("3분", 180),
-    ("5분", 300),
-    ("10분", 600),
-    ("30분", 1800),
-    ("1시간", 3600),
-    ("24시간", 86400),
+VOTE_OPTIONS: List[Tuple[str, str, Optional[int]]] = [
+    ("1m", "1분", 60),
+    ("3m", "3분", 3 * 60),
+    ("5m", "5분", 5 * 60),
+    ("10m", "10분", 10 * 60),
+    ("30m", "30분", 30 * 60),
+    ("1h", "1시간", 60 * 60),
+    ("24h", "24시간", 24 * 60 * 60),
+    ("innocent", "무죄", None),
 ]
 
+intents = discord.Intents.default()
+intents.members = True
 
-class TimeoutVoteButton(discord.ui.Button):
-    def __init__(self, view, label, seconds, row):
-        super().__init__(
-            label=label,
-            style=discord.ButtonStyle.primary,
-            row=row,
-        )
-        self.vote_view = view
-        self.seconds = seconds
 
-    async def callback(self, interaction: discord.Interaction):
-        view = self.vote_view
+class MentionVoteBot(commands.Bot):
+    def __init__(self) -> None:
+        super().__init__(command_prefix="!", intents=intents)
+        self.active_tasks: Set[asyncio.Task] = set()
 
-        if view.closed:
-            await interaction.response.send_message(
-                "❌ 이미 투표가 종료되었습니다.",
-                ephemeral=True,
-            )
-            return
+    async def setup_hook(self) -> None:
+        await self.tree.sync()
 
-        if interaction.user.id in view.votes:
-            await interaction.response.send_message(
-                "❌ 이미 투표하셨습니다. 한 사람당 한 표만 가능합니다.",
-                ephemeral=True,
-            )
-            return
+    def register_task(self, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self.active_tasks.add(task)
+        task.add_done_callback(self.active_tasks.discard)
+        return task
 
-        view.votes[interaction.user.id] = self.seconds
+    def stop_all_mentions(self) -> int:
+        count = 0
+        for task in list(self.active_tasks):
+            if not task.done():
+                task.cancel()
+                count += 1
+        return count
 
-        await interaction.response.edit_message(
-            embed=view.create_embed(),
-            view=view,
-        )
+
+bot = MentionVoteBot()
+
+
+def collect_targets(
+    u1: discord.Member,
+    u2: Optional[discord.Member],
+    u3: Optional[discord.Member],
+    u4: Optional[discord.Member],
+    u5: Optional[discord.Member],
+) -> List[discord.Member]:
+    raw = [u1, u2, u3, u4, u5]
+    unique: List[discord.Member] = []
+    seen = set()
+    for user in raw:
+        if user is not None and user.id not in seen:
+            seen.add(user.id)
+            unique.append(user)
+    return unique
+
+
+async def channel_mention_loop(channel: discord.abc.Messageable, targets: List[discord.Member]) -> None:
+    mentions_text = " ".join(m.mention for m in targets)
+    try:
+        while True:
+            await channel.send(mentions_text)
+            await asyncio.sleep(MENTION_INTERVAL_SEC)
+    except asyncio.CancelledError:
+        return
+    except discord.Forbidden:
+        return
+
+
+async def dm_mention_loop(targets: List[discord.Member]) -> None:
+    try:
+        while True:
+            for member in targets:
+                try:
+                    await member.send(f"{member.mention} 갠뎀 멘션!")
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+            await asyncio.sleep(MENTION_INTERVAL_SEC)
+    except asyncio.CancelledError:
+        return
 
 
 class TimeoutVoteView(discord.ui.View):
-    def __init__(self, target: discord.Member, creator: discord.Member):
-        super().__init__(timeout=None)
-
+    def __init__(
+        self,
+        target: discord.Member,
+        duration_seconds: int = 30,
+        timeout: Optional[float] = 35.0,
+    ) -> None:
+        super().__init__(timeout=timeout)
         self.target = target
-        self.creator = creator
-        self.votes = {}
-        self.closed = False
-        self.message = None
+        self.duration_seconds = duration_seconds
+        # user_id -> option_key
+        self.votes: Dict[int, str] = {}
+        self.finished = False
+        self.message: Optional[discord.Message] = None
 
-        for index, (label, seconds) in enumerate(TIMEOUT_CHOICES):
-            self.add_item(
-                TimeoutVoteButton(
-                    self,
-                    label,
-                    seconds,
-                    index // 5,
-                )
+        for key, label, _ in VOTE_OPTIONS:
+            btn = discord.ui.Button(
+                label=label,
+                style=discord.ButtonStyle.secondary if key != "innocent" else discord.ButtonStyle.success,
+                custom_id=f"vote_{key}",
             )
+            btn.callback = self._make_callback(key)
+            self.add_item(btn)
 
-    def create_embed(self):
-        embed = discord.Embed(
-            title="⏳ 타임아웃 투표",
-            description=(
-                f"**대상:** {self.target.mention}\n"
-                "원하는 시간을 선택하세요!\n\n"
-                "⏰ 투표는 1분 30초 후 자동 종료됩니다."
-            ),
-            color=discord.Color.blue(),
-        )
+    def _make_callback(self, option_key: str):
+        async def callback(interaction: discord.Interaction) -> None:
+            if self.finished:
+                await interaction.response.send_message("이미 종료된 투표입니다.", ephemeral=True)
+                return
 
-        for label, seconds in TIMEOUT_CHOICES:
-            count = sum(
-                1 for vote in self.votes.values()
-                if vote == seconds
+            user_id = interaction.user.id
+            if user_id in self.votes:
+                await interaction.response.send_message("이미 투표하셨습니다. (1인 1표)", ephemeral=True)
+                return
+
+            self.votes[user_id] = option_key
+            label_map = {k: lbl for k, lbl, _ in VOTE_OPTIONS}
+            await interaction.response.send_message(
+                f"**{self.target.display_name}** 대상 투표에서 **{label_map[option_key]}**에 투표했습니다.",
+                ephemeral=True,
             )
-            embed.add_field(
-                name=label,
-                value=f"**{count}표**",
-                inline=True,
+            if self.message:
+                await self.message.edit(content=self._build_status_text(ended=False), view=self)
+
+        return callback
+
+    def _build_status_text(self, ended: bool) -> str:
+        counts = {k: 0 for k, _, _ in VOTE_OPTIONS}
+        for chosen in self.votes.values():
+            counts[chosen] += 1
+
+        lines = [
+            f"### 🚨 타임아웃 투표: {self.target.mention}",
+            f"상태: {'종료됨' if ended else f'진행 중 ({self.duration_seconds}초 후 집계)'} | 총 참여: **{len(self.votes)}명**",
+            "",
+        ]
+        for key, label, _ in VOTE_OPTIONS:
+            lines.append(f"- **{label}**: {counts[key]}표")
+        return "\n".join(lines)
+
+    async def on_timeout(self) -> None:
+        if self.finished or self.message is None:
+            return
+        self.finished = True
+
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+        counts = {k: 0 for k, _, _ in VOTE_OPTIONS}
+        for chosen in self.votes.values():
+            counts[chosen] += 1
+
+        max_votes = max(counts.values())
+        if max_votes == 0:
+            await self.message.edit(
+                content=f"{self._build_status_text(ended=True)}\n\n투표가 없어 타임아웃이 취소되었습니다.",
+                view=self,
             )
-
-        embed.set_footer(
-            text=f"총 투표수: {len(self.votes)}명 | 1인 1표"
-        )
-        return embed
-
-    async def start_timer(self):
-        await asyncio.sleep(90)
-        await self.finish_vote()
-
-    async def finish_vote(self):
-        if self.closed:
             return
 
-        self.closed = True
+        tied_keys = [k for k, cnt in counts.items() if cnt == max_votes]
+        winner_key = random.choice(tied_keys)
+        tie_note = " (동률로 랜덤 선정)" if len(tied_keys) > 1 else ""
 
-        for item in self.children:
-            item.disabled = True
+        option_lookup = {k: (lbl, secs) for k, lbl, secs in VOTE_OPTIONS}
+        winner_label, timeout_secs = option_lookup[winner_key]
 
-        if not self.votes:
-            result_text = "투표 참여자가 없어 타임아웃을 적용하지 않았습니다."
-        else:
-            counts = {}
-            for seconds in self.votes.values():
-                counts[seconds] = counts.get(seconds, 0) + 1
-
-            max_votes = max(counts.values())
-            winners = [
-                seconds
-                for seconds, count in counts.items()
-                if count == max_votes
-            ]
-            selected = random.choice(winners)
-
-            if selected is None:
-                result_text = (
-                    "🟢 **최종 결과: 타임아웃 안 걸기**\n"
-                    "타임아웃을 적용하지 않았습니다."
-                )
-            else:
-                guild = self.target.guild
-                if guild is None or not guild.me.guild_permissions.moderate_members:
-                    result_text = (
-                        "❌ 타임아웃 적용 실패!\n"
-                        "봇에 멤버 타임아웃 권한이 없습니다."
-                    )
-                else:
-                    try:
-                        await self.target.timeout(
-                            timedelta(seconds=selected),
-                            reason="타임아웃 투표 결과",
-                        )
-                        duration = next(
-                            label for label, seconds in TIMEOUT_CHOICES
-                            if seconds == selected
-                        )
-                        result_text = (
-                            f"🔴 **최종 결과: {duration}**\n"
-                            f"{self.target.mention} 님에게 "
-                            f"타임아웃을 적용했습니다."
-                        )
-                    except discord.Forbidden:
-                        result_text = (
-                            "❌ 타임아웃 적용 실패!\n"
-                            "봇 권한 또는 역할 순서를 확인하세요."
-                        )
-                    except discord.HTTPException as e:
-                        result_text = f"❌ Discord 오류로 적용 실패: {e}"
-
-        embed = discord.Embed(
-            title="🏁 타임아웃 투표 종료",
-            description=(
-                f"**대상:** {self.target.mention}\n\n"
-                f"{result_text}"
-            ),
-            color=discord.Color.green(),
-        )
-        embed.set_footer(
-            text=f"총 투표수: {len(self.votes)}명 | 투표 종료"
+        result_msg = (
+            f"{self._build_status_text(ended=True)}\n\n"
+            f"🏆 최종 결과: **{winner_label}**{tie_note}"
         )
 
-        if self.message:
+        if timeout_secs is not None:
             try:
-                await self.message.edit(
-                    embed=embed,
-                    view=self,
-                )
-            except discord.HTTPException:
-                pass
+                until = discord.utils.utcnow() + timedelta(seconds=timeout_secs)
+                await self.target.timeout(until, reason=f"타임아웃 투표 선정 ({winner_label})")
+                result_msg += f"\n🔇 {self.target.mention} 님에게 **{winner_label}** 타임아웃을 적용했습니다."
+            except discord.Forbidden:
+                result_msg += f"\n⚠️ 권한 부족으로 {self.target.mention} 님을 타임아웃하지 못했습니다. (봇 역할 위치 및 `멤버 타임아웃` 권한 확인 필요)"
+            except discord.HTTPException as e:
+                result_msg += f"\n⚠️ 타임아웃 처리 중 오류가 발생했습니다: `{e}`"
+        else:
+            result_msg += f"\n✅ {self.target.mention} 님은 **무죄**로 판정되어 타임아웃되지 않았습니다."
+
+        await self.message.edit(content=result_msg, view=self)
 
 
-@bot.tree.command(
-    name="타임아웃",
-    description="대상 유저를 선택하고 타임아웃 시간을 투표합니다.",
+@bot.tree.command(name="멘션", description="지정한 유저(1~5명)를 채널에 반복 멘션합니다.")
+@app_commands.describe(
+    유저1="멘션할 첫 번째 유저 (필수)",
+    유저2="멘션할 두 번째 유저 (선택)",
+    유저3="멘션할 세 번째 유저 (선택)",
+    유저4="멘션할 네 번째 유저 (선택)",
+    유저5="멘션할 다섯 번째 유저 (선택)",
 )
-async def timeout_command(interaction: discord.Interaction, 대상: discord.Member):
-    guild = interaction.guild
-
-    if guild is None:
-        await interaction.response.send_message(
-            "❌ 서버에서만 사용할 수 있습니다.",
-            ephemeral=True,
-        )
+async def mention_cmd(
+    interaction: discord.Interaction,
+    유저1: discord.Member,
+    유저2: Optional[discord.Member] = None,
+    유저3: Optional[discord.Member] = None,
+    유저4: Optional[discord.Member] = None,
+    유저5: Optional[discord.Member] = None,
+) -> None:
+    targets = collect_targets(유저1, 유저2, 유저3, 유저4, 유저5)
+    if interaction.channel is None:
+        await interaction.response.send_message("채널 정보를 찾을 수 없습니다.", ephemeral=True)
         return
 
-    if not interaction.user.guild_permissions.moderate_members:
-        await interaction.response.send_message(
-            "❌ 멤버 타임아웃 관리 권한이 필요합니다.",
-            ephemeral=True,
-        )
-        return
+    bot.register_task(channel_mention_loop(interaction.channel, targets))
+    names = ", ".join(m.display_name for m in targets)
+    await interaction.response.send_message(f"채널 멘션 시작: **{names}** (`/중지`로 멈출 수 있습니다.)")
 
-    if not guild.me.guild_permissions.moderate_members:
-        await interaction.response.send_message(
-            "❌ 봇에 멤버 타임아웃 권한을 부여하세요.",
-            ephemeral=True,
-        )
-        return
 
-    if 대상.bot:
-        await interaction.response.send_message(
-            "❌ 봇 계정은 타임아웃할 수 없습니다.",
-            ephemeral=True,
-        )
-        return
+@bot.tree.command(name="갠뎀멘션", description="지정한 유저(1~5명)에게 DM으로 반복 멘션합니다.")
+@app_commands.describe(
+    유저1="DM 멘션할 첫 번째 유저 (필수)",
+    유저2="DM 멘션할 두 번째 유저 (선택)",
+    유저3="DM 멘션할 세 번째 유저 (선택)",
+    유저4="DM 멘션할 네 번째 유저 (선택)",
+    유저5="DM 멘션할 다섯 번째 유저 (선택)",
+)
+async def dm_mention_cmd(
+    interaction: discord.Interaction,
+    유저1: discord.Member,
+    유저2: Optional[discord.Member] = None,
+    유저3: Optional[discord.Member] = None,
+    유저4: Optional[discord.Member] = None,
+    유저5: Optional[discord.Member] = None,
+) -> None:
+    targets = collect_targets(유저1, 유저2, 유저3, 유저4, 유저5)
+    bot.register_task(dm_mention_loop(targets))
+    names = ", ".join(m.display_name for m in targets)
+    await interaction.response.send_message(f"갠뎀 멘션 시작: **{names}** (`/중지`로 멈출 수 있습니다.)")
 
-    if 대상.id == guild.owner_id:
-        await interaction.response.send_message(
-            "❌ 서버 소유자는 타임아웃할 수 없습니다.",
-            ephemeral=True,
-        )
-        return
 
-    if 대상.top_role >= guild.me.top_role:
-        await interaction.response.send_message(
-            "❌ 봇보다 높거나 같은 역할의 유저는 타임아웃할 수 없습니다.",
-            ephemeral=True,
-        )
-        return
+@bot.tree.command(name="중지", description="진행 중인 모든 멘션 및 갠뎀멘션을 중지합니다.")
+async def stop_cmd(interaction: discord.Interaction) -> None:
+    stopped = bot.stop_all_mentions()
+    await interaction.response.send_message(f"총 **{stopped}개**의 멘션 작업을 중지했습니다.")
 
-    if (
-        interaction.user.id != guild.owner_id
-        and 대상.top_role >= interaction.user.top_role
-    ):
-        await interaction.response.send_message(
-            "❌ 자신보다 높거나 같은 역할의 유저는 투표 대상으로 지정할 수 없습니다.",
-            ephemeral=True,
-        )
-        return
 
-    view = TimeoutVoteView(대상, interaction.user)
-
-    await interaction.response.send_message(
-        embed=view.create_embed(),
-        view=view,
-    )
-
+@bot.tree.command(name="타임아웃투표", description="대상 유저의 타임아웃 여부를 투표로 결정합니다.")
+@app_commands.describe(
+    대상="투표 대상 유저",
+    투표시간="투표 진행 시간(초, 기본 30초)",
+)
+async def timeout_vote_cmd(
+    interaction: discord.Interaction,
+    대상: discord.Member,
+    투표시간: app_commands.Range[int, 10, 300] = 30,
+) -> None:
+    view = TimeoutVoteView(target=대상, duration_seconds=투표시간, timeout=float(투표시간))
+    await interaction.response.send_message(content=view._build_status_text(ended=False), view=view)
     view.message = await interaction.original_response()
-    asyncio.create_task(view.start_timer())
-    
+
+
+if __name__ == "__main__":
+    if not TOKEN:
+        raise RuntimeError("DISCORD_TOKEN 환경 변수가 설정되지 않았습니다.")
+    bot.run(TOKEN)
