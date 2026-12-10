@@ -152,25 +152,19 @@ def create_team_embed(members: list[str], team_count: int, reroll_count: int = 0
     for idx, team in enumerate(teams, start=1):
         team_list = "\n".join([f"• {m}" for m in team])
         embed.add_field(name=f"🏆 {idx}팀 ({len(team)}명)", value=team_list, inline=True)
-    embed.set_footer(text="결과가 마음에 들지 않으면 아래 '다시 섞기' 버튼을 눌러 재추첨할 수 있습니다. (5분간 유효)")
+    embed.set_footer(text="아래 '다시 섞기' 버튼을 누르면 같은 인원으로 한 번 더 추첨합니다. (5분간 유효)")
     return embed
 
 class TeamResultView(discord.ui.View):
-    def __init__(self, members: list[str], team_count: int, author_id: int, timeout: float = 300.0):
+    def __init__(self, members: list[str], team_count: int, timeout: float = 300.0):
         super().__init__(timeout=timeout)
         self.members = members
         self.team_count = team_count
-        self.author_id = author_id
         self.reroll_count = 0
         self.message = None
 
     @discord.ui.button(label="다시 섞기", style=discord.ButtonStyle.primary, emoji="🔄")
     async def reroll_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        # 명령어 실행자 또는 관리자만 다시 섞기 가능
-        if interaction.user.id != self.author_id and not interaction.user.guild_permissions.administrator:
-            await interaction.response.send_message("다시 섞기는 명령어를 실행한 사람만 누를 수 있습니다.", ephemeral=True)
-            return
-
         self.reroll_count += 1
         new_embed = create_team_embed(self.members, self.team_count, self.reroll_count)
         await interaction.response.edit_message(embed=new_embed, view=self)
@@ -263,3 +257,11 @@ async def team_draw(
         return
 
     embed = create_team_embed(final_members, team_count)
+    view = TeamResultView(members=final_members, team_count=team_count)
+
+    await interaction.response.send_message(embed=embed, view=view)
+    view.message = await interaction.original_response()
+
+keep_alive()
+TOKEN = os.environ.get("DISCORD_TOKEN")
+bot.run(TOKEN)
