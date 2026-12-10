@@ -1,11 +1,13 @@
 import os
 import random
+import asyncio
 import discord
 from discord import app_commands
 from discord.ext import commands
 from datetime import timedelta
 from flask import Flask
 from threading import Thread
+from typing import Optional
 
 # --- Render 무료 플랜 포트 유지용 미니 웹 서버 ---
 app = Flask('')
@@ -26,10 +28,10 @@ def keep_alive():
 intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True
+intents.presences = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# 멘션할 역할 이름 설정
 TARGET_ROLE_NAME = "기득권자"
 
 VOTE_OPTIONS = {
@@ -40,6 +42,25 @@ VOTE_OPTIONS = {
     "24시간": {"minutes": 1440, "style": discord.ButtonStyle.danger},
     "무죄": {"minutes": 0, "style": discord.ButtonStyle.success},
 }
+
+# ==================== 반복 멘션 중단 버튼 ====================
+class StopMentionView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=900)
+        self.stopped = False
+
+    @discord.ui.button(label="중단하기", style=discord.ButtonStyle.danger, emoji="🛑")
+    async def stop_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stopped = True
+        button.disabled = True
+        button.label = "중단됨"
+        await interaction.response.edit_message(view=self)
+        await interaction.followup.send("🛑 반복 멘션이 중단되었습니다.", ephemeral=True)
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+
 
 # ==================== 1. 타임아웃 투표 UI ====================
 class TimeoutVoteView(discord.ui.View):
@@ -137,7 +158,7 @@ class TimeoutVoteView(discord.ui.View):
                 await self.message.channel.send(f"{prefix}❌ 봇의 권한이 부족하거나 대상의 역할이 봇보다 높아 타임아웃을 적용할 수 없습니다.")
 
 
-# ==================== 2. 팀 뽑기 결과 및 '다시 섞기' 버튼 UI ====================
+# ==================== 2. 팀 뽑기 ====================
 def create_team_embed(mentions: list[str], team_count: int, reroll_count: int = 0) -> discord.Embed:
     shuffled = mentions.copy()
     random.shuffle(shuffled)
@@ -164,12 +185,10 @@ class TeamResultView(discord.ui.View):
 
     @discord.ui.button(label="다시 섞기", style=discord.ButtonStyle.primary, emoji="🔄")
     async def reroll_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        # 이전 메시지의 버튼 잠금
         for item in self.children:
             item.disabled = True
         await interaction.response.edit_message(view=self)
 
-        # 새로운 재추첨 결과 메시지 및 버튼 전송
         next_count = self.reroll_count + 1
         new_embed = create_team_embed(self.mentions, self.team_count, next_count)
         new_view = TeamResultView(mentions=self.mentions, team_count=self.team_count, reroll_count=next_count)
@@ -192,7 +211,7 @@ class TeamResultView(discord.ui.View):
                 pass
 
 
-# ==================== 3. 슬래시 커맨드 등록 및 즉시 동기화 ====================
+# ==================== 3. 슬래시 커맨드 ====================
 @bot.event
 async def on_ready():
     print(f'로그인 완료: {bot.user}')
@@ -203,6 +222,7 @@ async def on_ready():
             print(f'[{guild.name}] 서버에 {len(synced)}개 명령어 즉시 동기화 완료!')
     except Exception as e:
         print(f'동기화 오류: {e}')
+
 
 @bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다.")
 @app_commands.describe(target="타임아웃할 유저를 멘션하세요", reason="투표 사유")
@@ -222,6 +242,7 @@ async def timeout_vote(interaction: discord.Interaction, target: discord.Member,
         view=view
     )
     view.message = await interaction.original_response()
+
 
 @bot.tree.command(name="팀뽑기", description="멘션으로 지정한 사람들을 무작위 팀으로 나눕니다.")
 @app_commands.describe(
@@ -248,6 +269,71 @@ async def team_draw(interaction: discord.Interaction, members: str, team_count: 
 
     await interaction.response.send_message(embed=result_embed, view=view)
     view.message = await interaction.original_response()
+
+
+# ==================== 4. 반복 멘션 (중단 버튼만) ====================
+@bot.tree.command(name="반복멘션", description="지정한 사람들을 여러 번 멘션합니다. (최대 250회, 1초 간격)")
+@app_commands.describe(
+    times="반복 횟수 (1 ~ 250)",
+    user1="멘션할 유저 1 (필수)",
+    user2="멘션할 유저 2 (선택)",
+    user3="멘션할 유저 3 (선택)",
+    user4="멘션할 유저 4 (선택)",
+    user5="멘션할 유저 5 (선택)"
+)
+async def repeat_mention(
+    interaction: discord.Interaction,
+    times: app_commands.Range[int, 1, 250] = 30,
+    user1: discord.Member = None,
+    user2: Optional[discord.Member] = None,
+    user3: Optional[discord.Member] = None,
+    user4: Optional[discord.Member] = None,
+    user5: Optional[discord.Member] = None
+):
+    targets = []
+    for u in [user1, user2, user3, user4, user5]:
+        if u is not None and u not in targets:
+            targets.append(u)
+
+    if not targets:
+        await interaction.response.send_message("❌ 최소 1명 이상 멘션할 유저를 지정해야 합니다.", ephemeral=True)
+        return
+
+    if len(targets) > 5:
+        await interaction.response.send_message("❌ 최대 5명까지만 가능합니다.", ephemeral=True)
+        return
+
+    view = StopMentionView()
+    mention_str = " ".join(m.mention for m in targets)
+
+    await interaction.response.send_message(
+        f"📢 **반복 멘션 시작!**\n"
+        f"• 대상: {mention_str}\n"
+        f"• 횟수: **{times}회**\n"
+        f"• 간격: **1초**\n"
+        f"• 중간에 멈추려면 아래 **중단하기** 버튼을 누르세요.",
+        view=view
+    )
+
+    for i in range(1, times + 1):
+        if view.stopped:
+            await interaction.followup.send(f"🛑 **{i-1}회**에서 중단되었습니다.")
+            return
+
+        try:
+            await interaction.followup.send(f"{mention_str}  ({i}/{times})")
+        except discord.HTTPException:
+            await asyncio.sleep(3)
+            try:
+                await interaction.followup.send(f"{mention_str}  ({i}/{times})")
+            except:
+                await interaction.followup.send(f"❌ 오류로 인해 **{i-1}회**에서 중단됩니다.")
+                return
+
+        await asyncio.sleep(1.0)
+
+    await interaction.followup.send(f"✅ **반복 멘션 완료!** (총 {times}회)")
+
 
 keep_alive()
 TOKEN = os.environ.get("DISCORD_TOKEN")
