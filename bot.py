@@ -26,6 +26,7 @@ def keep_alive():
 intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True
+intents.voice_states = True  # 음성 채널 인원 확인용 권한
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
@@ -137,7 +138,61 @@ class TimeoutVoteView(discord.ui.View):
                 await self.message.channel.send(f"{prefix}❌ 봇의 권한이 부족하거나 대상의 역할이 봇보다 높아 타임아웃을 적용할 수 없습니다.")
 
 
-# ==================== 2. 슬래시 커맨드 등록 및 즉시 동기화 ====================
+# ==================== 2. 팀 뽑기 결과 및 '다시 섞기' UI ====================
+def create_team_embed(members: list[str], team_count: int, reroll_count: int = 0) -> discord.Embed:
+    shuffled = members.copy()
+    random.shuffle(shuffled)
+    teams = [shuffled[i::team_count] for i in range(team_count)]
+
+    title = f"🎉 랜덤 팀 배정 결과 ({len(shuffled)}명 ➔ {team_count}팀)"
+    if reroll_count > 0:
+        title += f" [다시 섞기 {reroll_count}회]"
+
+    embed = discord.Embed(title=title, color=discord.Color.gold())
+    for idx, team in enumerate(teams, start=1):
+        team_list = "\n".join([f"• {m}" for m in team])
+        embed.add_field(name=f"🏆 {idx}팀 ({len(team)}명)", value=team_list, inline=True)
+    return embed
+
+class TeamResultView(discord.ui.View):
+    def __init__(self, members: list[str], team_count: int, author_id: int, timeout: float = 300.0):
+        super().__init__(timeout=timeout)
+        self.members = members
+        self.team_count = team_count
+        self.author_id = author_id
+        self.reroll_count = 0
+        self.message = None
+
+    @discord.ui.button(label="다시 섞기", style=discord.ButtonStyle.primary, emoji="🔄")
+    async def reroll_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        # 명령어 실행자 또는 관리자만 다시 섞기 가능
+        if interaction.user.id != self.author_id and not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("다시 섞기는 명령어를 실행한 사람만 누를 수 있습니다.", ephemeral=True)
+            return
+
+        self.reroll_count += 1
+        new_embed = create_team_embed(self.members, self.team_count, self.reroll_count)
+        await interaction.response.edit_message(embed=new_embed, view=self)
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            await self.message.edit(view=self)
+
+
+# ==================== 3. 슬래시 커맨드 등록 및 즉시 동기화 ====================
+def extract_mentions(text: str | None) -> list[str]:
+    if not text:
+        return []
+    raw_tokens = text.replace(">", "> ").split()
+    mentions = []
+    for token in raw_tokens:
+        if token.startswith("<@") and token.endswith(">") and not token.startswith("<@&"):
+            if token not in mentions:
+                mentions.append(token)
+    return mentions
+
 @bot.event
 async def on_ready():
     print(f'로그인 완료: {bot.user}')
@@ -168,39 +223,42 @@ async def timeout_vote(interaction: discord.Interaction, target: discord.Member,
     )
     view.message = await interaction.original_response()
 
-@bot.tree.command(name="팀뽑기", description="멘션으로 지정한 사람들을 무작위 팀으로 나눕니다.")
+@bot.tree.command(name="팀뽑기", description="현재 통화방 인원(또는 직접 지정)을 기준으로 무작위 팀을 나눕니다.")
 @app_commands.describe(
-    members="팀을 나눌 사람들을 모두 멘션하세요 (예: @철수 @영희 @민수 @지민)",
-    team_count="나눌 팀 개수 (기본값: 2팀, 최대 10팀)"
+    team_count="나눌 팀 개수 (기본값: 2팀, 최대 10팀)",
+    exclude="통화방 인원 중 제외할 사람 멘션 (예: @관전자1 @관전자2)",
+    add="통화방 밖에서 추가로 넣을 사람 멘션 (통화방 미접속 시 여기서 전원 지정)"
 )
-async def team_draw(interaction: discord.Interaction, members: str, team_count: app_commands.Range[int, 2, 10] = 2):
-    raw_tokens = members.replace(">", "> ").split()
-    mentions = []
-    for token in raw_tokens:
-        if token.startswith("<@") and token.endswith(">"):
-            if not token.startswith("<@&") and token not in mentions:
-                mentions.append(token)
+async def team_draw(
+    interaction: discord.Interaction,
+    team_count: app_commands.Range[int, 2, 10] = 2,
+    exclude: str = None,
+    add: str = None
+):
+    final_members = []
 
-    if len(mentions) < team_count:
+    # 1. 명령어 실행자가 음성 채널(통화방)에 들어가 있으면 봇 제외한 전원 자동 추가
+    if interaction.user.voice and interaction.user.voice.channel:
+        for member in interaction.user.voice.channel.members:
+            if not member.bot:
+                final_members.append(member.mention)
+
+    # 2. 제외할 사람(exclude) 빼기
+    exclude_list = extract_mentions(exclude)
+    final_members = [m for m in final_members if m not in exclude_list]
+
+    # 3. 추가할 사람(add) 넣기 (중복 방지)
+    add_list = extract_mentions(add)
+    for m in add_list:
+        if m not in final_members and m not in exclude_list:
+            final_members.append(m)
+
+    if len(final_members) < team_count:
         await interaction.response.send_message(
-            f"❌ 최소 **{team_count}명** 이상의 유저를 멘션(@)해야 팀을 나눌 수 있습니다. (현재 인식된 인원: {len(mentions)}명)",
+            f"❌ 최소 **{team_count}명** 이상이어야 팀을 나눌 수 있습니다. (현재 인식된 인원: {len(final_members)}명)\n"
+            f"*(통화방에 들어가서 명령어를 쓰거나, `add` 항목에 참여자를 멘션해 주세요.)*",
             ephemeral=True
         )
         return
 
-    random.shuffle(mentions)
-    teams = [mentions[i::team_count] for i in range(team_count)]
-
-    result_embed = discord.Embed(
-        title=f"🎉 랜덤 팀 배정 결과 ({len(mentions)}명 ➔ {team_count}팀)",
-        color=discord.Color.gold()
-    )
-    for idx, team in enumerate(teams, start=1):
-        team_list = "\n".join([f"• {m}" for m in team])
-        result_embed.add_field(name=f"🏆 {idx}팀 ({len(team)}명)", value=team_list, inline=True)
-
-    await interaction.response.send_message(embed=result_embed)
-
-keep_alive()
-TOKEN = os.environ.get("DISCORD_TOKEN")
-bot.run(TOKEN)
+    embed = create_team_embed(final_members, team_count)
