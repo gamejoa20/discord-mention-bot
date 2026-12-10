@@ -138,6 +138,15 @@ class TimeoutVoteView(discord.ui.View):
 @bot.event
 async def on_ready():
     print(f'로그인 완료: {bot.user}')
+    try:
+        # 1. 봇이 들어가 있는 모든 서버에 명령어를 즉시(0초 만에) 복사 및 동기화
+        for guild in bot.guilds:
+            bot.tree.copy_global_to(guild=guild)
+            synced = await bot.tree.sync(guild=guild)
+            print(f'[{guild.name}] 서버에 {len(synced)}개 명령어 즉시 동기화 완료!')
+    except Exception as e:
+        print(f'동기화 오류: {e}')
+
 
 @bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다.")
 @app_commands.describe(target="타임아웃할 유저를 멘션하세요", reason="투표 사유")
