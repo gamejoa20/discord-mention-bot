@@ -137,7 +137,62 @@ class TimeoutVoteView(discord.ui.View):
                 await self.message.channel.send(f"{prefix}❌ 봇의 권한이 부족하거나 대상의 역할이 봇보다 높아 타임아웃을 적용할 수 없습니다.")
 
 
-# ==================== 2. 슬래시 커맨드 등록 및 즉시 동기화 ====================
+# ==================== 2. 팀 뽑기 결과 및 '다시 섞기' 버튼 UI ====================
+def create_team_embed(mentions: list[str], team_count: int, reroll_count: int = 0) -> discord.Embed:
+    shuffled = mentions.copy()
+    random.shuffle(shuffled)
+    teams = [shuffled[i::team_count] for i in range(team_count)]
+
+    title = f"🎉 랜덤 팀 배정 결과 ({len(shuffled)}명 ➔ {team_count}팀)"
+    if reroll_count > 0:
+        title += f" [다시 섞기 {reroll_count}회차]"
+
+    result_embed = discord.Embed(title=title, color=discord.Color.gold())
+    for idx, team in enumerate(teams, start=1):
+        team_list = "\n".join([f"• {m}" for m in team])
+        result_embed.add_field(name=f"🏆 {idx}팀 ({len(team)}명)", value=team_list, inline=True)
+    result_embed.set_footer(text="아래 '다시 섞기' 버튼을 누르면 같은 인원으로 한 번 더 추첨합니다. (5분간 유효)")
+    return result_embed
+
+class TeamResultView(discord.ui.View):
+    def __init__(self, mentions: list[str], team_count: int, reroll_count: int = 0, timeout: float = 300.0):
+        super().__init__(timeout=timeout)
+        self.mentions = mentions
+        self.team_count = team_count
+        self.reroll_count = reroll_count
+        self.message = None
+
+    @discord.ui.button(label="다시 섞기", style=discord.ButtonStyle.primary, emoji="🔄")
+    async def reroll_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        # 이전 메시지의 버튼 잠금
+        for item in self.children:
+            item.disabled = True
+        await interaction.response.edit_message(view=self)
+
+        # 새로운 재추첨 결과 메시지 및 버튼 전송
+        next_count = self.reroll_count + 1
+        new_embed = create_team_embed(self.mentions, self.team_count, next_count)
+        new_view = TeamResultView(mentions=self.mentions, team_count=self.team_count, reroll_count=next_count)
+
+        new_msg = await interaction.followup.send(
+            content=f"🔄 {interaction.user.mention}님이 팀을 다시 섞었습니다!",
+            embed=new_embed,
+            view=new_view,
+            wait=True
+        )
+        new_view.message = new_msg
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except Exception:
+                pass
+
+
+# ==================== 3. 슬래시 커맨드 등록 및 즉시 동기화 ====================
 @bot.event
 async def on_ready():
     print(f'로그인 완료: {bot.user}')
@@ -188,18 +243,11 @@ async def team_draw(interaction: discord.Interaction, members: str, team_count: 
         )
         return
 
-    random.shuffle(mentions)
-    teams = [mentions[i::team_count] for i in range(team_count)]
+    result_embed = create_team_embed(mentions, team_count)
+    view = TeamResultView(mentions=mentions, team_count=team_count)
 
-    result_embed = discord.Embed(
-        title=f"🎉 랜덤 팀 배정 결과 ({len(mentions)}명 ➔ {team_count}팀)",
-        color=discord.Color.gold()
-    )
-    for idx, team in enumerate(teams, start=1):
-        team_list = "\n".join([f"• {m}" for m in team])
-        result_embed.add_field(name=f"🏆 {idx}팀 ({len(team)}명)", value=team_list, inline=True)
-
-    await interaction.response.send_message(embed=result_embed)
+    await interaction.response.send_message(embed=result_embed, view=view)
+    view.message = await interaction.original_response()
 
 keep_alive()
 TOKEN = os.environ.get("DISCORD_TOKEN")
