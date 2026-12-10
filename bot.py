@@ -29,7 +29,9 @@ intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# 선택지별 설정 (라벨, 타임아웃 시간(분), 버튼 색상)
+# 멘션할 역할 이름 설정
+TARGET_ROLE_NAME = "기득권자"
+
 VOTE_OPTIONS = {
     "1분": {"minutes": 1, "style": discord.ButtonStyle.primary},
     "5분": {"minutes": 5, "style": discord.ButtonStyle.primary},
@@ -40,15 +42,14 @@ VOTE_OPTIONS = {
 }
 
 class TimeoutVoteView(discord.ui.View):
-    def __init__(self, target: discord.Member, reason: str, timeout: float = 30.0):
+    def __init__(self, target: discord.Member, reason: str, role_mention: str, timeout: float = 30.0):
         super().__init__(timeout=timeout)
         self.target = target
         self.reason = reason
-        # 유저별 투표 기록 {user_id: "선택지"} -> 1인 1표 보장 및 표 변경 가능
+        self.role_mention = role_mention
         self.user_votes = {}
         self.message = None
 
-        # 6개 버튼 동적 생성
         for label, info in VOTE_OPTIONS.items():
             button = discord.ui.Button(label=label, style=info["style"], custom_id=label)
             button.callback = self.make_callback(label)
@@ -56,7 +57,6 @@ class TimeoutVoteView(discord.ui.View):
 
     def make_callback(self, choice: str):
         async def callback(interaction: discord.Interaction):
-            # 이미 투표한 경우 표 변경, 처음이면 신규 등록
             prev_choice = self.user_votes.get(interaction.user.id)
             self.user_votes[interaction.user.id] = choice
 
@@ -67,7 +67,6 @@ class TimeoutVoteView(discord.ui.View):
             else:
                 msg = f"**{choice}**에 투표했습니다!"
 
-            # 투표 현황 실시간 업데이트
             await interaction.response.send_message(msg, ephemeral=True)
             if self.message:
                 await self.message.edit(embed=self.build_embed())
@@ -75,7 +74,6 @@ class TimeoutVoteView(discord.ui.View):
         return callback
 
     def build_embed(self):
-        # 각 항목별 득표수 계산
         counts = {opt: 0 for opt in VOTE_OPTIONS}
         for choice in self.user_votes.values():
             counts[choice] += 1
@@ -97,28 +95,27 @@ class TimeoutVoteView(discord.ui.View):
         return embed
 
     async def on_timeout(self):
-        # 투표 종료 후 모든 버튼 비활성화
         for item in self.children:
             item.disabled = True
         if self.message:
             await self.message.edit(view=self)
 
-        # 참여자가 없는 경우
+        prefix = f"{self.role_mention} " if self.role_mention else ""
+
         if not self.user_votes:
             if self.message:
-                await self.message.channel.send(f"투표 참여자가 없어 {self.target.mention}님에 대한 투표가 무효 처리되었습니다.")
+                await self.message.channel.send(
+                    f"{prefix}투표 참여자가 없어 {self.target.mention}님에 대한 투표가 무효 처리되었습니다."
+                )
             return
 
-        # 득표수 집계
         counts = {opt: 0 for opt in VOTE_OPTIONS}
         for choice in self.user_votes.values():
             counts[choice] += 1
 
         max_votes = max(counts.values())
-        # 최다 득표 항목들 추출 (동률 포함)
         top_choices = [opt for opt, count in counts.items() if count == max_votes]
         
-        # 동률일 경우 랜덤 선택 (1개일 때도 정상 작동)
         final_choice = random.choice(top_choices)
         is_tie = len(top_choices) > 1
         tie_notice = f" *(동률 {top_choices} 중 랜덤 추첨)*" if is_tie else ""
@@ -127,22 +124,20 @@ class TimeoutVoteView(discord.ui.View):
 
         if minutes == 0:
             await self.message.channel.send(
-                f"🕊️ 투표 결과 **{final_choice}** ({max_votes}표){tie_notice}로 {self.target.mention}님은 타임아웃을 면했습니다!"
+                f"{prefix}🕊️ 투표 결과 **{final_choice}** ({max_votes}표){tie_notice}로 {self.target.mention}님은 타임아웃을 면했습니다!"
             )
         else:
             try:
                 await self.target.timeout(timedelta(minutes=minutes), reason=f"투표 결과({final_choice}): {self.reason}")
                 await self.message.channel.send(
-                    f"🔨 투표 결과 **{final_choice}** ({max_votes}표){tie_notice}가 선택되어 {self.target.mention}님이 **{final_choice}** 동안 타임아웃되었습니다!"
+                    f"{prefix}🔨 투표 결과 **{final_choice}** ({max_votes}표){tie_notice}가 선택되어 {self.target.mention}님이 **{final_choice}** 동안 타임아웃되었습니다!"
                 )
             except discord.Forbidden:
-                await self.message.channel.send("❌ 봇의 권한이 부족하거나 대상의 역할이 봇보다 높아 타임아웃을 적용할 수 없습니다.")
+                await self.message.channel.send(f"{prefix}❌ 봇의 권한이 부족하거나 대상의 역할이 봇보다 높아 타임아웃을 적용할 수 없습니다.")
 
 @bot.event
 async def on_ready():
     print(f'로그인 완료: {bot.user}')
-    # 명령어 구조는 동일하므로 API 차단을 피하기 위해 sync는 주석 처리 유지
-    # await bot.tree.sync()
 
 @bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다.")
 @app_commands.describe(target="타임아웃할 유저를 멘션하세요", reason="투표 사유")
@@ -151,9 +146,14 @@ async def timeout_vote(interaction: discord.Interaction, target: discord.Member,
         await interaction.response.send_message("봇이나 관리자는 타임아웃할 수 없습니다.", ephemeral=True)
         return
 
-    view = TimeoutVoteView(target=target, reason=reason, timeout=30.0)
+    # 서버에서 '기득권자' 역할 찾기
+    role = discord.utils.get(interaction.guild.roles, name=TARGET_ROLE_NAME)
+    role_mention = role.mention if role else ""
+    prefix = f"{role_mention} " if role_mention else ""
+
+    view = TimeoutVoteView(target=target, reason=reason, role_mention=role_mention, timeout=30.0)
     await interaction.response.send_message(
-        content=f"🚨 {target.mention}님에 대한 타임아웃 투표가 시작되었습니다!",
+        content=f"{prefix}🚨 {target.mention}님에 대한 타임아웃 투표가 시작되었습니다!",
         embed=view.build_embed(),
         view=view
     )
