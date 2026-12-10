@@ -1,6 +1,7 @@
 import os
 import random
 import asyncio
+import time
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -68,23 +69,38 @@ class StopMentionView(discord.ui.View):
         await interaction.followup.send("🛑 반복 멘션이 중단되었습니다!", ephemeral=True)
 
 
-# ==================== 1. 타임아웃 투표 UI (30초 고정) ====================
+# ==================== 1. 타임아웃 투표 UI (정확히 30초 고정) ====================
 class TimeoutVoteView(discord.ui.View):
     def __init__(self, target: discord.Member, reason: str, role_mention: str, timeout: float = 30.0):
-        super().__init__(timeout=timeout)  # ← 명령어 실행 후 정확히 30초
+        super().__init__(timeout=None)  # 상호작용으로 시간이 리셋되지 않게 None으로 설정
         self.target = target
         self.reason = reason
         self.role_mention = role_mention
         self.user_votes = {}
         self.message = None
+        self.end_time = time.time() + timeout
+        self.finished = False
 
         for label, info in VOTE_OPTIONS.items():
             button = discord.ui.Button(label=label, style=info["style"], custom_id=f"vote_{label}")
             button.callback = self.make_callback(label)
             self.add_item(button)
 
+        # 정확히 30초 후에 강제 종료하는 태스크 시작
+        self.timeout_task = asyncio.create_task(self.force_end(timeout))
+
+    async def force_end(self, delay: float):
+        await asyncio.sleep(delay)
+        if not self.finished:
+            await self.on_timeout()
+
     def make_callback(self, choice: str):
         async def callback(interaction: discord.Interaction):
+            # 이미 시간이 지났으면 투표 거부
+            if time.time() > self.end_time or self.finished:
+                await interaction.response.send_message("투표 시간이 종료되었습니다.", ephemeral=True)
+                return
+
             prev_choice = self.user_votes.get(interaction.user.id)
             self.user_votes[interaction.user.id] = choice
 
@@ -109,24 +125,35 @@ class TimeoutVoteView(discord.ui.View):
         status_lines = [f"• **{opt}**: {counts[opt]}표" for opt in VOTE_OPTIONS]
         status_text = "\n".join(status_lines)
 
+        remaining = max(0, int(self.end_time - time.time()))
+
         embed = discord.Embed(
             title="⚖️ 타임아웃 처벌 투표 진행 중",
             description=(
                 f"**대상:** {self.target.mention}\n"
                 f"**사유:** {self.reason}\n\n"
                 f"아래 버튼을 눌러 투표하세요! (1인 1표, 재클릭 시 변경 가능)\n"
+                f"**남은 시간: {remaining}초**\n"
                 f"**[현재 투표 현황 - 총 {len(self.user_votes)}명 참여]**\n{status_text}"
             ),
             color=discord.Color.orange()
         )
-        embed.set_footer(text="명령어 실행 후 30초가 지나면 투표가 자동 종료됩니다. 동률일 경우 무작위 추첨됩니다.")
+        embed.set_footer(text="명령어 실행 후 정확히 30초가 지나면 투표가 강제 종료됩니다.")
         return embed
 
     async def on_timeout(self):
+        if self.finished:
+            return
+        self.finished = True
+
+        # 버튼 모두 비활성화
         for item in self.children:
             item.disabled = True
         if self.message:
-            await self.message.edit(view=self)
+            try:
+                await self.message.edit(view=self, embed=self.build_embed())
+            except:
+                pass
 
         prefix = f"{self.role_mention} " if self.role_mention else ""
 
@@ -230,7 +257,7 @@ async def on_ready():
         print(f'동기화 오류: {e}')
 
 
-@bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다. (30초 제한)")
+@bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다. (정확히 30초)")
 @app_commands.describe(target="타임아웃할 유저를 멘션하세요", reason="투표 사유")
 async def timeout_vote(interaction: discord.Interaction, target: discord.Member, reason: str = "사유 없음"):
     if target.bot or target.guild_permissions.administrator:
@@ -241,10 +268,9 @@ async def timeout_vote(interaction: discord.Interaction, target: discord.Member,
     role_mention = role.mention if role else ""
     prefix = f"{role_mention} " if role_mention else ""
 
-    # 여기서 30초로 고정
     view = TimeoutVoteView(target=target, reason=reason, role_mention=role_mention, timeout=30.0)
     await interaction.response.send_message(
-        content=f"{prefix}🚨 {target.mention}님에 대한 타임아웃 투표가 시작되었습니다! (30초 후 자동 종료)",
+        content=f"{prefix}🚨 {target.mention}님에 대한 타임아웃 투표가 시작되었습니다! (**정확히 30초** 후 자동 종료)",
         embed=view.build_embed(),
         view=view
     )
@@ -278,7 +304,7 @@ async def team_draw(interaction: discord.Interaction, members: str, team_count: 
     view.message = await interaction.original_response()
 
 
-# ==================== 4. 반복 멘션 (매 메시지마다 중단 버튼) ====================
+# ==================== 4. 반복 멘션 ====================
 @bot.tree.command(name="반복멘션", description="지정한 사람들을 여러 번 멘션합니다. (최대 250회, 1초 간격)")
 @app_commands.describe(
     times="반복 횟수 (1 ~ 250)",
