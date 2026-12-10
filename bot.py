@@ -26,7 +26,7 @@ def keep_alive():
 intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True
-intents.voice_states = True  # 음성 채널 인원 확인용 권한
+intents.voice_states = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
@@ -138,7 +138,7 @@ class TimeoutVoteView(discord.ui.View):
                 await self.message.channel.send(f"{prefix}❌ 봇의 권한이 부족하거나 대상의 역할이 봇보다 높아 타임아웃을 적용할 수 없습니다.")
 
 
-# ==================== 2. 팀 뽑기 결과 및 '다시 섞기' UI ====================
+# ==================== 2. 팀 뽑기 결과 및 '다시 섞기' 버튼 UI ====================
 def create_team_embed(members: list[str], team_count: int, reroll_count: int = 0) -> discord.Embed:
     shuffled = members.copy()
     random.shuffle(shuffled)
@@ -152,6 +152,7 @@ def create_team_embed(members: list[str], team_count: int, reroll_count: int = 0
     for idx, team in enumerate(teams, start=1):
         team_list = "\n".join([f"• {m}" for m in team])
         embed.add_field(name=f"🏆 {idx}팀 ({len(team)}명)", value=team_list, inline=True)
+    embed.set_footer(text="결과가 마음에 들지 않으면 아래 '다시 섞기' 버튼을 눌러 재추첨할 수 있습니다. (5분간 유효)")
     return embed
 
 class TeamResultView(discord.ui.View):
@@ -237,17 +238,17 @@ async def team_draw(
 ):
     final_members = []
 
-    # 1. 명령어 실행자가 음성 채널(통화방)에 들어가 있으면 봇 제외한 전원 자동 추가
+    # 1. 통화방 접속 시 봇 제외한 전원 자동 추가
     if interaction.user.voice and interaction.user.voice.channel:
         for member in interaction.user.voice.channel.members:
             if not member.bot:
                 final_members.append(member.mention)
 
-    # 2. 제외할 사람(exclude) 빼기
+    # 2. 제외할 사람 빼기
     exclude_list = extract_mentions(exclude)
     final_members = [m for m in final_members if m not in exclude_list]
 
-    # 3. 추가할 사람(add) 넣기 (중복 방지)
+    # 3. 추가할 사람 넣기
     add_list = extract_mentions(add)
     for m in add_list:
         if m not in final_members and m not in exclude_list:
