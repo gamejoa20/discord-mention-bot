@@ -43,23 +43,29 @@ VOTE_OPTIONS = {
     "무죄": {"minutes": 0, "style": discord.ButtonStyle.success},
 }
 
-# ==================== 반복 멘션 중단 버튼 ====================
-class StopMentionView(discord.ui.View):
+
+# ==================== 공유 중단 상태 + 버튼 ====================
+class SharedStop:
     def __init__(self):
-        super().__init__(timeout=900)
         self.stopped = False
+
+
+class StopMentionView(discord.ui.View):
+    def __init__(self, shared: SharedStop):
+        super().__init__(timeout=None)  # 버튼이 계속 유지되도록
+        self.shared = shared
 
     @discord.ui.button(label="중단하기", style=discord.ButtonStyle.danger, emoji="🛑")
     async def stop_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        self.stopped = True
+        if self.shared.stopped:
+            await interaction.response.send_message("이미 중단되었습니다.", ephemeral=True)
+            return
+
+        self.shared.stopped = True
         button.disabled = True
         button.label = "중단됨"
         await interaction.response.edit_message(view=self)
-        await interaction.followup.send("🛑 반복 멘션이 중단되었습니다.", ephemeral=True)
-
-    async def on_timeout(self):
-        for item in self.children:
-            item.disabled = True
+        await interaction.followup.send("🛑 반복 멘션이 중단되었습니다!", ephemeral=True)
 
 
 # ==================== 1. 타임아웃 투표 UI ====================
@@ -271,7 +277,7 @@ async def team_draw(interaction: discord.Interaction, members: str, team_count: 
     view.message = await interaction.original_response()
 
 
-# ==================== 4. 반복 멘션 (중단 버튼만) ====================
+# ==================== 4. 반복 멘션 (매 메시지마다 중단 버튼) ====================
 @bot.tree.command(name="반복멘션", description="지정한 사람들을 여러 번 멘션합니다. (최대 250회, 1초 간격)")
 @app_commands.describe(
     times="반복 횟수 (1 ~ 250)",
@@ -303,29 +309,39 @@ async def repeat_mention(
         await interaction.response.send_message("❌ 최대 5명까지만 가능합니다.", ephemeral=True)
         return
 
-    view = StopMentionView()
+    shared = SharedStop()
     mention_str = " ".join(m.mention for m in targets)
 
+    # 시작 메시지
+    start_view = StopMentionView(shared)
     await interaction.response.send_message(
         f"📢 **반복 멘션 시작!**\n"
         f"• 대상: {mention_str}\n"
         f"• 횟수: **{times}회**\n"
         f"• 간격: **1초**\n"
-        f"• 중간에 멈추려면 아래 **중단하기** 버튼을 누르세요.",
-        view=view
+        f"• 매 메시지마다 **중단하기** 버튼이 달려 있습니다.",
+        view=start_view
     )
 
     for i in range(1, times + 1):
-        if view.stopped:
+        if shared.stopped:
             await interaction.followup.send(f"🛑 **{i-1}회**에서 중단되었습니다.")
             return
 
+        # 매 멘션 메시지마다 중단 버튼을 붙임
+        view = StopMentionView(shared)
         try:
-            await interaction.followup.send(f"{mention_str}  ({i}/{times})")
+            await interaction.followup.send(
+                f"{mention_str}  ({i}/{times})",
+                view=view
+            )
         except discord.HTTPException:
             await asyncio.sleep(3)
             try:
-                await interaction.followup.send(f"{mention_str}  ({i}/{times})")
+                await interaction.followup.send(
+                    f"{mention_str}  ({i}/{times})",
+                    view=view
+                )
             except:
                 await interaction.followup.send(f"❌ 오류로 인해 **{i-1}회**에서 중단됩니다.")
                 return
