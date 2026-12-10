@@ -69,10 +69,10 @@ class StopMentionView(discord.ui.View):
         await interaction.followup.send("🛑 반복 멘션이 중단되었습니다!", ephemeral=True)
 
 
-# ==================== 1. 타임아웃 투표 UI (정확히 30초 고정) ====================
+# ==================== 1. 타임아웃 투표 UI (정확히 30초 + 실시간 남은 시간) ====================
 class TimeoutVoteView(discord.ui.View):
     def __init__(self, target: discord.Member, reason: str, role_mention: str, timeout: float = 30.0):
-        super().__init__(timeout=None)  # 상호작용으로 시간이 리셋되지 않게 None으로 설정
+        super().__init__(timeout=None)
         self.target = target
         self.reason = reason
         self.role_mention = role_mention
@@ -80,14 +80,30 @@ class TimeoutVoteView(discord.ui.View):
         self.message = None
         self.end_time = time.time() + timeout
         self.finished = False
+        self.update_task = None
 
         for label, info in VOTE_OPTIONS.items():
             button = discord.ui.Button(label=label, style=info["style"], custom_id=f"vote_{label}")
             button.callback = self.make_callback(label)
             self.add_item(button)
 
-        # 정확히 30초 후에 강제 종료하는 태스크 시작
+        # 정확히 30초 후 강제 종료
         self.timeout_task = asyncio.create_task(self.force_end(timeout))
+
+    def start_live_update(self):
+        """메시지 설정 후 호출해서 실시간 업데이트 시작"""
+        if self.update_task is None:
+            self.update_task = asyncio.create_task(self.live_update())
+
+    async def live_update(self):
+        """1초마다 남은 시간을 업데이트"""
+        while not self.finished and time.time() < self.end_time:
+            await asyncio.sleep(1)
+            if self.message and not self.finished:
+                try:
+                    await self.message.edit(embed=self.build_embed())
+                except Exception:
+                    break
 
     async def force_end(self, delay: float):
         await asyncio.sleep(delay)
@@ -96,7 +112,6 @@ class TimeoutVoteView(discord.ui.View):
 
     def make_callback(self, choice: str):
         async def callback(interaction: discord.Interaction):
-            # 이미 시간이 지났으면 투표 거부
             if time.time() > self.end_time or self.finished:
                 await interaction.response.send_message("투표 시간이 종료되었습니다.", ephemeral=True)
                 return
@@ -133,7 +148,7 @@ class TimeoutVoteView(discord.ui.View):
                 f"**대상:** {self.target.mention}\n"
                 f"**사유:** {self.reason}\n\n"
                 f"아래 버튼을 눌러 투표하세요! (1인 1표, 재클릭 시 변경 가능)\n"
-                f"**남은 시간: {remaining}초**\n"
+                f"**남은 시간: `{remaining}초`**\n"
                 f"**[현재 투표 현황 - 총 {len(self.user_votes)}명 참여]**\n{status_text}"
             ),
             color=discord.Color.orange()
@@ -146,11 +161,16 @@ class TimeoutVoteView(discord.ui.View):
             return
         self.finished = True
 
-        # 버튼 모두 비활성화
+        # 업데이트 태스크 정리
+        if self.update_task and not self.update_task.done():
+            self.update_task.cancel()
+
         for item in self.children:
             item.disabled = True
+
         if self.message:
             try:
+                # 마지막 임베드 (0초로 표시)
                 await self.message.edit(view=self, embed=self.build_embed())
             except:
                 pass
@@ -257,7 +277,7 @@ async def on_ready():
         print(f'동기화 오류: {e}')
 
 
-@bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다. (정확히 30초)")
+@bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다. (정확히 30초 + 실시간 남은 시간)")
 @app_commands.describe(target="타임아웃할 유저를 멘션하세요", reason="투표 사유")
 async def timeout_vote(interaction: discord.Interaction, target: discord.Member, reason: str = "사유 없음"):
     if target.bot or target.guild_permissions.administrator:
@@ -275,6 +295,7 @@ async def timeout_vote(interaction: discord.Interaction, target: discord.Member,
         view=view
     )
     view.message = await interaction.original_response()
+    view.start_live_update()  # ← 실시간 업데이트 시작
 
 
 @bot.tree.command(name="팀뽑기", description="멘션으로 지정한 사람들을 무작위 팀으로 나눕니다.")
