@@ -52,7 +52,7 @@ class SharedStop:
 
 class StopMentionView(discord.ui.View):
     def __init__(self, shared: SharedStop):
-        super().__init__(timeout=None)  # 버튼이 계속 유지되도록
+        super().__init__(timeout=None)
         self.shared = shared
 
     @discord.ui.button(label="중단하기", style=discord.ButtonStyle.danger, emoji="🛑")
@@ -68,10 +68,10 @@ class StopMentionView(discord.ui.View):
         await interaction.followup.send("🛑 반복 멘션이 중단되었습니다!", ephemeral=True)
 
 
-# ==================== 1. 타임아웃 투표 UI ====================
+# ==================== 1. 타임아웃 투표 UI (30초 고정) ====================
 class TimeoutVoteView(discord.ui.View):
     def __init__(self, target: discord.Member, reason: str, role_mention: str, timeout: float = 30.0):
-        super().__init__(timeout=timeout)
+        super().__init__(timeout=timeout)  # ← 명령어 실행 후 정확히 30초
         self.target = target
         self.reason = reason
         self.role_mention = role_mention
@@ -119,7 +119,7 @@ class TimeoutVoteView(discord.ui.View):
             ),
             color=discord.Color.orange()
         )
-        embed.set_footer(text="30초 후 투표가 자동 종료되며, 동률일 경우 무작위 추첨됩니다.")
+        embed.set_footer(text="명령어 실행 후 30초가 지나면 투표가 자동 종료됩니다. 동률일 경우 무작위 추첨됩니다.")
         return embed
 
     async def on_timeout(self):
@@ -230,7 +230,7 @@ async def on_ready():
         print(f'동기화 오류: {e}')
 
 
-@bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다.")
+@bot.tree.command(name="타임아웃투표", description="특정 유저의 타임아웃 기간을 버튼 투표로 결정합니다. (30초 제한)")
 @app_commands.describe(target="타임아웃할 유저를 멘션하세요", reason="투표 사유")
 async def timeout_vote(interaction: discord.Interaction, target: discord.Member, reason: str = "사유 없음"):
     if target.bot or target.guild_permissions.administrator:
@@ -241,9 +241,10 @@ async def timeout_vote(interaction: discord.Interaction, target: discord.Member,
     role_mention = role.mention if role else ""
     prefix = f"{role_mention} " if role_mention else ""
 
+    # 여기서 30초로 고정
     view = TimeoutVoteView(target=target, reason=reason, role_mention=role_mention, timeout=30.0)
     await interaction.response.send_message(
-        content=f"{prefix}🚨 {target.mention}님에 대한 타임아웃 투표가 시작되었습니다!",
+        content=f"{prefix}🚨 {target.mention}님에 대한 타임아웃 투표가 시작되었습니다! (30초 후 자동 종료)",
         embed=view.build_embed(),
         view=view
     )
@@ -312,7 +313,6 @@ async def repeat_mention(
     shared = SharedStop()
     mention_str = " ".join(m.mention for m in targets)
 
-    # 시작 메시지
     start_view = StopMentionView(shared)
     await interaction.response.send_message(
         f"📢 **반복 멘션 시작!**\n"
@@ -328,7 +328,6 @@ async def repeat_mention(
             await interaction.followup.send(f"🛑 **{i-1}회**에서 중단되었습니다.")
             return
 
-        # 매 멘션 메시지마다 중단 버튼을 붙임
         view = StopMentionView(shared)
         try:
             await interaction.followup.send(
