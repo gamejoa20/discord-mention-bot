@@ -947,7 +947,7 @@ class CreateRoomModal(discord.ui.Modal):
             f"🎧 **{self.room_name.value}**\n\n"
             f"최대 인원: **{limit}명**\n\n"
             "함께 입장할 사람을 선택하세요.\n"
-            "선택하지 않고 방을 만들어도 됩니다.",
+            "최소 1명 이상 선택해야 통화방을 만들 수 있습니다.",
             view=view,
             ephemeral=True
         )
@@ -1013,6 +1013,15 @@ class InviteMembersView(discord.ui.View):
 
             await interaction.response.send_message(
                 "❌ 이 설정을 시작한 사람만 생성할 수 있습니다.",
+                ephemeral=True
+            )
+
+            return
+
+        if not self.selected_users:
+
+            await interaction.response.send_message(
+                "❌ 함께 입장할 사람을 최소 1명 이상 선택해야 통화방을 만들 수 있습니다.",
                 ephemeral=True
             )
 
