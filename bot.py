@@ -902,10 +902,10 @@ class CreateRoomModal(discord.ui.Modal):
         self.category_id = category_id
 
         self.room_name = discord.ui.TextInput(
-            label="통화방 이름",
-            placeholder="예: 즐거운 수다방",
+            label="통화방 이름 (선택)",
+            placeholder="비워두면 랜덤 이름으로 생성됩니다",
             max_length=90,
-            required=True
+            required=False
         )
 
         self.max_users = discord.ui.TextInput(
@@ -936,15 +936,25 @@ class CreateRoomModal(discord.ui.Modal):
 
             return
 
+        room_name = str(self.room_name.value or "").strip()
+
+        if not room_name:
+            room_name = random.choice([
+                "감자들의 아지트", "구름 위 수다방", "와글와글 쉼터",
+                "고양이 회의실", "초코우유 연구소", "우당탕탕 놀이터",
+                "달빛 휴게소", "복작복작 라운지", "바나나 왕국",
+                "잠자는 펭귄들", "오늘도 평화로운 방", "비밀 기지"
+            ])
+
         view = InviteMembersView(
             category_id=self.category_id,
             owner_id=interaction.user.id,
-            room_name=str(self.room_name.value).strip(),
+            room_name=room_name,
             limit=limit
         )
 
         await interaction.response.send_message(
-            f"🎧 **{self.room_name.value}**\n\n"
+            f"🎧 **{room_name}**\n\n"
             f"최대 인원: **{limit}명**\n\n"
             "함께 입장할 사람을 선택하세요.\n"
             "최소 1명 이상 선택해야 통화방을 만들 수 있습니다.",
