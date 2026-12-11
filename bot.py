@@ -45,7 +45,6 @@
 
 @bot.event
 async def on_ready():
-
     print(f"로그인 완료: {bot.user}")
     print(f"현재 접속 서버 수: {len(bot.guilds)}")
 
@@ -53,8 +52,7 @@ async def on_ready():
         bot.add_view(VoicePanelView())
         bot.panel_registered = True
 
-    # 서버별로 명령어를 따로 동기화하고, 한 서버의 오류가
-    # 다른 서버의 동기화를 막지 않도록 처리합니다.
+    # 서버별 명령어 동기화
     for guild in bot.guilds:
         try:
             print(f"[{guild.name}] 명령어 동기화 시작")
@@ -72,23 +70,19 @@ async def on_ready():
             )
 
         except Exception as e:
-            print(f"[{guild.name}] 동기화 실패: {type(e).__name__}: {e}")
+            print(f"[{guild.name}] 명령어 동기화 실패: {e}")
 
     # 존재하지 않는 통화방 설정 정리
-    try:
-        for room_id in list(voice_config["rooms"].keys()):
-            room_exists = any(
-                guild.get_channel(int(room_id))
-                for guild in bot.guilds
-            )
+    for room_id in list(voice_config["rooms"].keys()):
+        room_exists = any(
+            guild.get_channel(int(room_id))
+            for guild in bot.guilds
+        )
 
-            if not room_exists:
-                voice_config["rooms"].pop(room_id, None)
+        if not room_exists:
+            voice_config["rooms"].pop(room_id, None)
 
-        save_voice_config()
-
-    except Exception as e:
-        print(f"통화방 설정 정리 오류: {type(e).__name__}: {e}")
+    save_voice_config()
 
 
 # ==========================================
