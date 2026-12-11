@@ -1046,6 +1046,29 @@ class InviteMembersView(discord.ui.View):
 
             return
 
+        # 선택된 유저 중 현재 음성 통화방에 접속한 유저만 추가 가능
+        active_members = []
+        inactive_members = []
+
+        for user in self.selected_users:
+            member = guild.get_member(user.id)
+
+            if member and member.voice and member.voice.channel:
+                active_members.append(member)
+            else:
+                inactive_members.append(member or user)
+
+        # 유저를 선택했지만 모두 음성 통화방에 접속하지 않았다면 생성 취소
+        if self.selected_users and not active_members:
+            names = ", ".join(member.mention for member in inactive_members)
+            await interaction.followup.send(
+                "❌ 현재 활동 중인 통화방에 없으므로 추가할 수 없습니다.\n"
+                f"선택한 유저: {names}\n"
+                "통화방에 접속한 유저를 선택한 뒤 다시 시도해주세요.",
+                ephemeral=True
+            )
+            return
+
         # 같은 생성자의 기존 통화방 정리
 
         old_room_ids = [
@@ -1122,19 +1145,9 @@ class InviteMembersView(discord.ui.View):
         # 선택된 유저 자동 이동
 
         moved = []
-        not_connected = []
+        not_connected = [member.mention for member in inactive_members]
 
-        for user in self.selected_users:
-
-            member = guild.get_member(user.id)
-
-            if not member:
-                continue
-
-            if not member.voice:
-
-                not_connected.append(member.mention)
-                continue
+        for member in active_members:
 
             try:
 
@@ -1157,7 +1170,7 @@ class InviteMembersView(discord.ui.View):
                 f"**채널:** {room.mention}\n\n"
                 f"**자동 이동 완료:**\n"
                 f"{', '.join(moved) if moved else '없음'}\n\n"
-                f"**직접 입장해야 하는 유저:**\n"
+                f"**현재 통화방에 접속하지 않아 추가하지 못한 유저:**\n"
                 f"{', '.join(not_connected) if not_connected else '없음'}\n\n"
                 "다른 사람도 빈자리가 있으면 자유롭게 입장할 수 있습니다."
             ),
