@@ -1088,35 +1088,7 @@ class InviteMembersView(discord.ui.View):
             )
             return
 
-        # 같은 생성자의 기존 통화방 정리
-
-        old_room_ids = [
-            int(room_id)
-            for room_id, owner_id in voice_config["rooms"].items()
-            if int(owner_id) == self.owner_id
-        ]
-
-        for room_id in old_room_ids:
-
-            old_room = guild.get_channel(room_id)
-
-            if old_room:
-
-                try:
-
-                    await old_room.delete(
-                        reason="새 통화방 생성"
-                    )
-
-                except discord.HTTPException:
-                    pass
-
-            voice_config["rooms"].pop(
-                str(room_id),
-                None
-            )
-
-        save_voice_config()
+        # 기존 통화방은 유지하고 새 통화방을 추가로 생성합니다.
 
         # 새 통화방 생성
 
